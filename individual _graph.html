@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>Behavior Visualization – Separate Graphs</title>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 20px;
+      text-align: center;
+      background: #f4f6f9;
+    }
+
+    #upload-container {
+      margin-bottom: 30px;
+    }
+
+    #charts {
+      max-width: 960px;
+      margin: auto;
+    }
+
+    .chart {
+      background: white;
+      border-radius: 8px;
+      box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+      padding: 20px;
+      margin-bottom: 40px;
+      position: relative;
+    }
+
+    .chart h3 {
+      color: #1a73e8;
+      margin-bottom: 14px;
+    }
+
+    input[type="file"] {
+      padding: 10px;
+      font-size: 16px;
+    }
+
+    svg {
+      display: block;
+      margin: auto;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="upload-container">
+    <input type="file" id="csvFile" accept=".csv" />
+  </div>
+
+  <div id="charts">
+    <!-- Separate charts will be rendered here -->
+  </div>
+
+  <script>
+    const knownColors = {
+      "Nail Biting": "#ff1744",
+      "Hand Flapping": "#2979ff",
+      "Head Banging": "#ff9100",
+      "Inattention": "#d500f9",
+      "Attention": "#00e676",
+      "Sad": "#536dfe",
+      "Surprise": "#ff4081",
+      "Happy": "#ffd500",
+      "Angry": "#ff3d00",
+      "Neutral": "#00bfa5",
+      "Rocking": "#64dd17",
+      "Self-Talk": "#aa00ff",
+      "Vocalizing": "#ffab00"
+    };
+    const fallbackPalette = [
+      "#e91e63", "#2196f3", "#ff9800", "#4caf50", "#9c27b0", "#00bcd4", "#cddc39", "#ff5722", "#795548", "#607d8b"
+    ];
+
+    function getColor(label) {
+      const trimmed = label.trim();
+      if (knownColors[trimmed]) return knownColors[trimmed];
+      for (let key in knownColors) {
+        if (key.toLowerCase() === trimmed.toLowerCase()) return knownColors[key];
+      }
+      let hash = 0;
+      for (let i = 0; i < trimmed.length; i++) hash = trimmed.charCodeAt(i) + ((hash << 5) - hash);
+      return fallbackPalette[Math.abs(hash) % fallbackPalette.length];
+    }
+
+    function extractSessionDate(data, filename) {
+      if (data.length === 0) return null;
+      for (let row of data) {
+        const t = row.timestamp || row.Timestamp || row.time || row.Time || row.DateTime || row.datetime;
+        if (t) { const d = new Date(t); if (!isNaN(d)) return d; }
+      }
+      const m = filename.match(/\d{4}[-_]\d{2}[-_]\d{2}/);
+      if (m) { const d = new Date(m[0].replace(/_/g, '-')); if (!isNaN(d)) return d; }
+      return null;
+    }
+
+    document.getElementById('csvFile').addEventListener('change', evt => {
+      const file = evt.target.files[0];
+      if (!file) return;
+
+      Papa.parse(file, {
+        header: true,
+        skipEmptyLines: true,
+        complete: results => {
+          const data = results.data;
+          if (data.length === 0) {
+            alert("Empty file.");
+            return;
+          }
+
+          // Map of timestamp to Map of behavior counts
+          const behaviorMap = new Map();
+          const allBehaviors = new Set();
+
+          // Extract date for display (not used for charts, just UI)
+          const sessionDate = extractSessionDate(data, file.name);
+          const dateStr = sessionDate
+            ? sessionDate.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
+            : "Date unknown";
+
+          // Prepare the map: key = timestamp rounded to seconds ISO string
+          data.forEach(row => {
+            const ts = row.timestamp || row.Timestamp || row.time || row.Time || row.DateTime || row.datetime;
+            let beh = (row.behavior || row.Behavior || row.label || row.Label || row.action || row.Action || "").trim();
+            if (!ts || !beh) return;
+            const t = new Date(ts);
+            if (isNaN(t)) return;
+            const key = new Date(Math.floor(t.getTime() / 1000) * 1000).toISOString();
+
+            allBehaviors.add(beh);
+            if (!behaviorMap.has(key)) behaviorMap.set(key, new Map());
+            const m = behaviorMap.get(key);
+            m.set(beh, (m.get(beh) || 0) + 1);
+          });
+
+          if (behaviorMap.size === 0) {
+            alert("No valid data found.");
+            return;
+          }
+
+          // Convert behaviorMap to series data separated by behavior
+          const allTimestamps = Array.from(behaviorMap.keys()).sort();
+          const behaviors = Array.from(allBehaviors).sort();
+
+          // Data structure: { behavior: [{time: Date, count: number}, ...], ... }
+          const series = {};
+          behaviors.forEach(behavior => {
+            series[behavior] = allTimestamps.map(time => {
+              const map = behaviorMap.get(time);
+              return {
+                time: new Date(time),
+                count: map?.get(behavior) || 0
+              };
+            });
+          });
+
+          // Clear previous charts
+          const container = d3.select("#charts").html("");
+
+          // Dimensions
+          const svgWidth = 900;
+          const svgHeight = 160;
+          const margin = { top: 40, right: 50, bottom: 60, left: 60 };
+          const chartWidth = svgWidth - margin.left - margin.right;
+          const chartHeight = svgHeight - margin.top - margin.bottom;
+
+          // Draw each behavior as separate chart
+          behaviors.forEach(behavior => {
+            const chartDiv = container.append("div").attr("class", "chart");
+            chartDiv.append("h3").text(`${behavior}`);
+
+            const svg = chartDiv.append("svg")
+              .attr("width", svgWidth)
+              .attr("height", svgHeight);
+
+            const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+            // X scale & axis
+            const x = d3.scaleTime()
+              .domain(d3.extent(series[behavior], d => d.time))
+              .range([0, chartWidth]);
+
+            g.append("g")
+              .attr("transform", `translate(0,${chartHeight})`)
+              .call(d3.axisBottom(x).tickFormat(d3.timeFormat("%H:%M:%S")))
+              .selectAll("text")
+              .attr("transform", "rotate(-45)")
+              .style("text-anchor", "end");
+
+            // Y scale & axis
+            const y = d3.scaleLinear()
+              .domain([0, d3.max(series[behavior], d => d.count) || 1])
+              .nice()
+              .range([chartHeight, 0]);
+
+            g.append("g").call(d3.axisLeft(y));
+
+            // Axis labels
+            g.append("text")
+              .attr("x", chartWidth / 2)
+              .attr("y", chartHeight + margin.bottom - 15)
+              .attr("text-anchor", "middle")
+              .attr("font-weight", "bold")
+              .text("Time");
+
+            g.append("text")
+              .attr("transform", "rotate(-90)")
+              .attr("x", -chartHeight / 2)
+              .attr("y", -margin.left + 15)
+              .attr("text-anchor", "middle")
+              .attr("font-weight", "bold")
+              .text("Frequency");
+
+            // Line generator
+            const line = d3.line()
+              .x(d => x(d.time))
+              .y(d => y(d.count))
+              .curve(d3.curveMonotoneX);
+
+            // Draw line path
+            g.append("path")
+              .datum(series[behavior])
+              .attr("fill", "none")
+              .attr("stroke", getColor(behavior))
+              .attr("stroke-width", 3)
+              .attr("d", line);
+
+            // Draw circles at points with count > 0
+            g.selectAll("circle")
+              .data(series[behavior].filter(d => d.count > 0))
+              .join("circle")
+              .attr("cx", d => x(d.time))
+              .attr("cy", d => y(d.count))
+              .attr("r", 5)
+              .attr("fill", getColor(behavior))
+              .append("title")
+              .text(d => `${behavior}: ${d.count} × at ${d.time.toLocaleTimeString()}`);
+          });
+        }
+      });
+    });
+  </script>
+</body>
+
+</html>
